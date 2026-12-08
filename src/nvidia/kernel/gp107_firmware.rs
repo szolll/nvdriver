@@ -2028,6 +2028,7 @@ pub(crate) struct RuntimeClockBoard(pmu::BoardGroups);
 pub(crate) fn prepare_runtime_clock(
     lease: &GpuLease,
     shadow: u64,
+    chip: ChipId,
 ) -> Result<(PreparedFirmware, RuntimeClockBoard), i32> {
     let mut guard = unsafe { lease.lock_register_io()? };
     let pci = guard.pci_token();
@@ -2044,7 +2045,7 @@ pub(crate) fn prepare_runtime_clock(
     let protected = shadow.checked_add(u64::from(PMU_REGION_BYTES)).ok_or(-22)?;
     let board = unsafe { pmu::BoardGroups::from_acpi(pci, &fuses)? };
     unsafe { nv_rs_bringup_note(pci, 0x4c47_01be, 0); }
-    let firmware = unsafe { prepare_image(ChipId::Gp107, pci, shadow, protected, debug, Some(registers))? };
+    let firmware = unsafe { prepare_image(chip, pci, shadow, protected, debug, Some(registers))? };
     unsafe { nv_rs_bringup_note(pci, 0x4c47_01b8, 1); }
     Ok((firmware, RuntimeClockBoard(board)))
 }

@@ -2409,7 +2409,7 @@ fn try_gp107_runtime_clock(
         return Ok(false);
     }
     let pci = lease.pci_token();
-    let (firmware, board) = match gp107_firmware::prepare_runtime_clock(lease, shadow) {
+    let (firmware, board) = match gp107_firmware::prepare_runtime_clock(lease, shadow, profile.id) {
         Ok(prepared) => prepared,
         Err(error) => {
             unsafe { nv_rs_bringup_note(pci, 0x4c47_01b5, error as u32) };
