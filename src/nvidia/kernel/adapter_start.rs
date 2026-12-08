@@ -2460,7 +2460,10 @@ fn try_gp107_runtime_clock(
             unsafe { nv_rs_bringup_note(pci, 0x4c47_01b5, error as u32) };
             Ok(false)
         }
-        Err(Gp107ClockRunError::Fatal(error)) => Err(error),
+        Err(Gp107ClockRunError::Fatal(error)) => {
+            unsafe { nv_rs_bringup_note(pci, 0x4c47_01b7, error as u32) };
+            Err(error)
+        }
     }
 }
 
@@ -2515,8 +2518,13 @@ fn try_gp107_signed_runtime(
     }
     let firmware = match unsafe { gp107_firmware::prepare(profile.id, pci, shadow, protected, debug) } {
         Ok(firmware) => firmware,
-        Err(-2) => return Ok(false),
-        Err(error) => return Err(error),
+        Err(error) => {
+            unsafe { nv_rs_bringup_note(pci, 0x4c47_01b9, error as u32) };
+            if error == -2 {
+                return Ok(false);
+            }
+            return Err(error);
+        }
     };
     note_gp107_firmware(pci, &firmware)?;
     let result = firmware.run_runtime(lease, shadow, fb_bytes, &graphics, |resources, golden| {
