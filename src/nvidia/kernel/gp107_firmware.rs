@@ -252,7 +252,7 @@ unsafe fn prepare_image(
                     registers,
                     protected_address,
                 )?,
-                request_nvidia_acr(pci)?,
+                request_nvidia_acr(pci, chip)?,
             )
         } else {
             let descriptor = FirmwareBytes::request(pci, gp10x_firmware_file!(chip, "sec2/desc-1"))?;
@@ -306,9 +306,18 @@ unsafe fn prepare_image(
 }
 
 #[inline(never)]
-unsafe fn request_nvidia_acr(pci: *mut c_void) -> Result<LoadUcode, i32> {
+unsafe fn request_nvidia_acr(pci: *mut c_void, chip: ChipId) -> Result<LoadUcode, i32> {
     unsafe {
-        let loaded = LoadedPack::request_named(pci, b"nvidia-rs/580.178.04/gp107-acr.fw\0")
+        // GP102/104/106: the dedicated gp107-acr.fw container is not shipped on
+        // every host; the Pascal gp10x.fw pack carries the same six stock ACR
+        // records (0x114fcb0..0x114fd28) and loads identically here.
+        let acr_path: &[u8] = match chip {
+            ChipId::Gp102 | ChipId::Gp104 | ChipId::Gp106 => {
+                b"nvidia-rs/580.178.04/gp10x.fw\0"
+            }
+            _ => b"nvidia-rs/580.178.04/gp107-acr.fw\0",
+        };
+        let loaded = LoadedPack::request_named(pci, acr_path)
             .map_err(|error| match error {
                 firmware_pack::Error::Request(errno) => errno,
                 firmware_pack::Error::Format(_) => -22,
@@ -2022,7 +2031,9 @@ pub(crate) fn prepare_runtime_clock(
 ) -> Result<(PreparedFirmware, RuntimeClockBoard), i32> {
     let mut guard = unsafe { lease.lock_register_io()? };
     let pci = guard.pci_token();
+    unsafe { nv_rs_bringup_note(pci, 0x4c47_01b6, 0); }
     let fuses = pmu::read_vin_fuses(&mut guard)?;
+    unsafe { nv_rs_bringup_note(pci, 0x4c47_01ba, 0); }
     let debug = guard.read(PMU + 0xc08)? & (1 << 20) != 0;
     let registers = PmuFirmwareRegisters {
         pmu_hwcfg: guard.read(PMU + 0x108)?,
@@ -2032,7 +2043,9 @@ pub(crate) fn prepare_runtime_clock(
     drop(guard);
     let protected = shadow.checked_add(u64::from(PMU_REGION_BYTES)).ok_or(-22)?;
     let board = unsafe { pmu::BoardGroups::from_acpi(pci, &fuses)? };
+    unsafe { nv_rs_bringup_note(pci, 0x4c47_01be, 0); }
     let firmware = unsafe { prepare_image(ChipId::Gp107, pci, shadow, protected, debug, Some(registers))? };
+    unsafe { nv_rs_bringup_note(pci, 0x4c47_01b8, 1); }
     Ok((firmware, RuntimeClockBoard(board)))
 }
 
