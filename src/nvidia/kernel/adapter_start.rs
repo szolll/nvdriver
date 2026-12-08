@@ -2359,6 +2359,32 @@ fn serve_gp107_runtime(
         }
         drop(golden);
         nv_rs_bringup_note(pci, NOTE_LEGACY_STAGE, 3);
+        // MCLK810: raise the memory PLL (FBPA+0xE24) 405 -> 634 MHz on Pascal.
+        // e24: PLDIV[21:16]|NDIV[15:8]|MDIV[7:0], f=27000*(NDIV+1)/(PLDIV*MDIV) kHz;
+        // 0x00045d01 = (4,93,1) -> 634500 kHz. Bring-up time only (before park).
+        {
+            use core::sync::atomic::{AtomicBool, Ordering};
+            static MCLK810: AtomicBool = AtomicBool::new(false);
+            if !MCLK810.swap(true, Ordering::Relaxed) {
+                unsafe extern "C" {
+                    fn nv_rs_pci_read32(pci: *mut core::ffi::c_void, offset: u64, value: *mut u32) -> i32;
+                    fn nv_rs_pci_write32(pci: *mut core::ffi::c_void, offset: u64, value: u32) -> i32;
+                }
+                const E24: u64 = 0x900e24;
+                const E24_MC: u64 = 0x9a0e24;
+                const TARGET: u32 = 0x0004_5d01; // 634 MHz
+                unsafe {
+                    let mut orig = 0u32;
+                    nv_rs_pci_read32(pci, E24, &mut orig);
+                    nv_rs_pci_write32(pci, E24_MC, TARGET);
+                    nv_rs_pci_write32(pci, E24, TARGET);
+                    let mut rb = 0u32;
+                    nv_rs_pci_read32(pci, E24, &mut rb);
+                    nv_rs_bringup_note(pci, 0x4c47_0400, orig);
+                    nv_rs_bringup_note(pci, 0x4c47_0401, rb);
+                }
+            }
+        }
         let gp102 = profile.id == nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp102;
         if gp102 {
             crate::gp102_events::start(pci);
