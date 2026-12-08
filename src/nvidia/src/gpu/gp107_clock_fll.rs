@@ -93,7 +93,8 @@ pub fn serialize_group(
     let clock = gp107_voltage::token_v2(rom, bit.offset, rom_bit::BitTokenId::Clock)?;
     let (header, records, stride) = gp107_voltage::table_v10(rom, clock, 0x10, 6, 15)?;
     // GP102 (P40) FLL tables carry non-zero header[4..6] (0x4004) and fill
-    // record[8] with 0xff; neither field is consumed by the serializer below.
+    // record[8] with 0xff. Stock copies header[4..6] into the group header at
+    // 0x1a; record[8] is not consumed by the serializer below.
     if header.len() != 6 || stride != 15 {
         return Err(NvStatus::NOT_SUPPORTED);
     }
@@ -160,7 +161,11 @@ pub fn serialize_group(
         row[0x22] = record[10];
         row[0x23] = (record[7] >> 5) & 1;
         row[0x24] = 1;
-        dvco_1x |= u32::from(row[0x23]) << index;
+        // Stock's 1x mask covers only the XBAR2CLK/SYS2CLK rows: the GPC2CLK
+        // FLLs run their DVCO at 2x, so their bits stay clear even though
+        // row[0x23] is set (P40 group header carries 0xc0, not 0xff).
+        let dvco_bit = (record[7] >> 5) & 1 & u8::from(domain_index != 0);
+        dvco_1x |= u32::from(dvco_bit) << index;
     }
     if mask == 0 {
         return Err(NvStatus::NOT_SUPPORTED);
@@ -180,6 +185,7 @@ pub fn serialize_group(
     write(out, 0x10, &LUT_STEP_UV.to_le_bytes());
     write(out, 0x14, &LUT_MIN_UV.to_le_bytes());
     out[0x18] = LUT_POINTS;
+    write(out, 0x1a, &header[4..6]);
     write(out, 0x1c, &mask.to_le_bytes());
     write(out, 0x20, &dvco_1x.to_le_bytes());
     Ok(())
