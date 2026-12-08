@@ -2205,7 +2205,12 @@ impl PreparedFirmware {
                     .map_err(Fatal)
                     .and(Err(Fallback(error))),
             ),
-            Err(pmu::StartError::Stop(error)) => Some(Err(Fatal(error))),
+            Err(pmu::StartError::Stop(error)) => Some(
+                cycle
+                    .restore(&mut aperture)
+                    .map_err(Fatal)
+                    .and(Err(Fatal(error))),
+            ),
         };
         if let Err(error) = aperture.close() {
             reservation.retain(allocation);
