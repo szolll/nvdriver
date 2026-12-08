@@ -1004,6 +1004,17 @@ impl Session {
         {
             return Err(INVALID_STATE);
         }
+        {
+            let pci = io.aperture.guard.pci_token();
+            unsafe {
+                nv_rs_bringup_note(pci, 0x4c47_01e0, initial.gpc_khz);
+                nv_rs_bringup_note(pci, 0x4c47_01e1, point.clocks.gpc_khz);
+                nv_rs_bringup_note(pci, 0x4c47_01e2, initial_uv);
+                nv_rs_bringup_note(pci, 0x4c47_01e3, point.rail.target_uv);
+                nv_rs_bringup_note(pci, 0x4c47_01e4, initial.xbar_khz);
+                nv_rs_bringup_note(pci, 0x4c47_01e5, point.clocks.xbar_khz);
+            }
+        }
         let baseline = OperatingPoint {
             clocks: initial,
             rail: LogicRail {
