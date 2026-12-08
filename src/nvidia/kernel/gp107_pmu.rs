@@ -995,15 +995,6 @@ impl Session {
         vid.expected_duty(point.rail.target_uv)?;
         let (duty, initial_uv) = BoardGroups::read_vid(io, &vid)?;
         let initial = BoardGroups::read_fll_requests(io, tables.fll)?;
-        if initial_uv != BoardGroups::read_logic_voltage(io, transport)?
-            || initial_uv < point.rail.minimum_uv
-            || initial_uv >= point.rail.target_uv
-            || initial.gpc_khz >= point.clocks.gpc_khz
-            || initial.xbar_khz > point.clocks.xbar_khz
-            || initial.sys_khz > point.clocks.sys_khz
-        {
-            return Err(INVALID_STATE);
-        }
         {
             let pci = io.aperture.guard.pci_token();
             unsafe {
@@ -1013,7 +1004,18 @@ impl Session {
                 nv_rs_bringup_note(pci, 0x4c47_01e3, point.rail.target_uv);
                 nv_rs_bringup_note(pci, 0x4c47_01e4, initial.xbar_khz);
                 nv_rs_bringup_note(pci, 0x4c47_01e5, point.clocks.xbar_khz);
+                nv_rs_bringup_note(pci, 0x4c47_01e6, initial.sys_khz);
+                nv_rs_bringup_note(pci, 0x4c47_01e7, point.clocks.sys_khz);
             }
+        }
+        if initial_uv != BoardGroups::read_logic_voltage(io, transport)?
+            || initial_uv < point.rail.minimum_uv
+            || initial_uv >= point.rail.target_uv
+            || initial.gpc_khz >= point.clocks.gpc_khz
+            || initial.xbar_khz > point.clocks.xbar_khz
+            || initial.sys_khz > point.clocks.sys_khz
+        {
+            return Err(INVALID_STATE);
         }
         let baseline = OperatingPoint {
             clocks: initial,
