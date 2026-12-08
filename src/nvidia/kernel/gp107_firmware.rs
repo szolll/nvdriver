@@ -2169,12 +2169,15 @@ impl PreparedFirmware {
     ) -> Result<(), Gp107ClockRunError> {
         use Gp107ClockRunError::{Fallback, Fatal};
         let pci = lease.pci_token();
+        unsafe { nv_rs_bringup_note(pci, 0x4c47_01f0, 0); }
         let owner_lease = lease.try_clone().map_err(Fatal)?;
         let reservation = FirmwareReservation::claim(pci).map_err(Fatal)?;
+        unsafe { nv_rs_bringup_note(pci, 0x4c47_01f1, 0); }
         let allocation =
             ImageBuffer::allocate(core::mem::size_of::<ActiveAcrCycle>()).map_err(Fatal)?;
         let owner = allocation.ptr.cast::<ActiveAcrCycle>().as_ptr();
         let mut guard = unsafe { lease.lock_register_io() }.map_err(Fatal)?;
+        unsafe { nv_rs_bringup_note(pci, 0x4c47_01f2, 0); }
         let pmu_baseline = if board.is_some() {
             Some(pmu::read_clock_state(&mut guard).map_err(|error| Fallback(pmu::errno(error)))?)
         } else {
@@ -2195,6 +2198,7 @@ impl PreparedFirmware {
             return aperture.close().map_err(Fatal).and(Err(error));
         }
         let cycle = unsafe { &mut *owner };
+        unsafe { nv_rs_bringup_note(pci, 0x4c47_01f3, 0); }
 
         let started = cycle.start(&mut aperture, graphics, board);
         let early_failure = match started {
