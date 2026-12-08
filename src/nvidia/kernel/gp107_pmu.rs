@@ -770,11 +770,18 @@ impl BoardGroups {
         note: u32,
     ) -> Result<(), NvStatus> {
         use pmu_fbq::{Io, Queue};
+        io.note(note + 0x100, u32::from(class));
         io.surface_write(offset, group)?;
         // All Pascal board-object units use the _nv012207rm envelope.
         let mut request = pmu_volt::build_volt_boardobjgrp_set_rpc(class);
         request[1] = unit;
-        let status = transport.execute_with_scratch(io, Queue::Low, &mut request, scratch)?;
+        let status = match transport.execute_with_scratch(io, Queue::Low, &mut request, scratch) {
+            Ok(status) => status,
+            Err(status) => {
+                io.note(note + 0x200, status.0);
+                return Err(status);
+            }
+        };
         io.note(note, status.0);
         if status == NvStatus::OK {
             Ok(())
@@ -974,10 +981,13 @@ impl Session {
         vfe_touched: &mut bool,
     ) -> Result<RuntimeClock, i32> {
         let tables = board.load_tables(io, transport).map_err(errno)?;
+        io.note(0x4c47_01e8, 1);
         let mut status = ImageBuffer::allocate(gp107_clock_points::STATUS_BYTES)?;
         gp107_clock_points::serialize_status(tables.points, status.bytes_mut()).map_err(errno)?;
+        io.note(0x4c47_01ea, 2);
         *vfe_touched = true;
         BoardGroups::set_vfe_active(io, transport, true).map_err(errno)?;
+        io.note(0x4c47_01e9, 3);
         Self::apply_runtime_clock(io, transport, board, &tables, status.bytes_mut()).map_err(errno)
     }
 
@@ -990,11 +1000,15 @@ impl Session {
         status: &mut [u8],
     ) -> Result<RuntimeClock, NvStatus> {
         BoardGroups::read_clock_curve(io, transport, status)?;
+        io.note(0x4c47_01eb, 4);
         let point = BoardGroups::note_operating_point(io, tables.rom, tables.fll, status)?;
+        io.note(0x4c47_01ec, 5);
         let vid = gp107_voltage::ThermalVid::from_groups(board.voltage.bytes())?;
         vid.expected_duty(point.rail.target_uv)?;
         let (duty, initial_uv) = BoardGroups::read_vid(io, &vid)?;
+        io.note(0x4c47_01ed, 6);
         let initial = BoardGroups::read_fll_requests(io, tables.fll)?;
+        io.note(0x4c47_01ee, 7);
         {
             let pci = io.aperture.guard.pci_token();
             unsafe {
@@ -1008,13 +1022,29 @@ impl Session {
                 nv_rs_bringup_note(pci, 0x4c47_01e7, point.clocks.sys_khz);
             }
         }
-        if initial_uv != BoardGroups::read_logic_voltage(io, transport)?
-            || initial_uv < point.rail.minimum_uv
-            || initial_uv >= point.rail.target_uv
-            || initial.gpc_khz >= point.clocks.gpc_khz
-            || initial.xbar_khz > point.clocks.xbar_khz
-            || initial.sys_khz > point.clocks.sys_khz
-        {
+        let live_uv = BoardGroups::read_logic_voltage(io, transport)?;
+        io.note(0x4c47_01ef, live_uv);
+        let mut mask = 0u32;
+        if initial_uv != live_uv {
+            mask |= 1;
+        }
+        if initial_uv < point.rail.minimum_uv {
+            mask |= 2;
+        }
+        if initial_uv >= point.rail.target_uv {
+            mask |= 4;
+        }
+        if initial.gpc_khz >= point.clocks.gpc_khz {
+            mask |= 8;
+        }
+        if initial.xbar_khz > point.clocks.xbar_khz {
+            mask |= 16;
+        }
+        if initial.sys_khz > point.clocks.sys_khz {
+            mask |= 32;
+        }
+        if mask != 0 {
+            io.note(0x4c47_01f4, mask);
             return Err(INVALID_STATE);
         }
         let baseline = OperatingPoint {
@@ -1025,6 +1055,7 @@ impl Session {
             },
         };
         if vid.expected_duty(initial_uv)? != duty {
+            io.note(0x4c47_01f5, 1);
             return Err(INVALID_STATE);
         }
         let levels = gp107_clock_pstate::ClockPstates::from_rom(tables.rom)?;
