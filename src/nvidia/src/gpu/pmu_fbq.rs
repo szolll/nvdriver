@@ -185,6 +185,9 @@ pub trait Io {
     fn halted(&mut self) -> Result<(), NvStatus> {
         Err(NOT_SUPPORTED)
     }
+    /// Bring-up breadcrumb through `nv_rs_bringup_note` when the provider
+    /// holds a PCI token; inert otherwise.
+    fn bringup_note(&mut self, _code: u32, _value: u32) {}
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -663,14 +666,29 @@ impl Transport {
         request: &mut [u8],
         scratch_bytes: usize,
     ) -> Result<NvStatus, NvStatus> {
+        io.bringup_note(
+            0x4c47_03c0,
+            u32::from(self.failed)
+                | (u32::from(self.pending.is_some()) << 1)
+                | (u32::from(self.ready) << 2)
+                | ((scratch_bytes as u32) << 8),
+        );
         if self.failed {
+            io.bringup_note(0x4c47_03c1, 1);
             return Err(INVALID_STATE);
         }
         if let Some(pending) = self.pending {
             if !pending.reply_read || pending.done {
+                io.bringup_note(
+                    0x4c47_03c2,
+                    u32::from(pending.reply_read) | (u32::from(pending.done) << 1),
+                );
                 return Err(INVALID_STATE);
             }
-            self.retire_reply(io, pending)?;
+            if let Err(status) = self.retire_reply(io, pending) {
+                io.bringup_note(0x4c47_03c3, status.0);
+                return Err(status);
+            }
             self.pending = None;
         }
         if request.len() < 0x10 {
@@ -700,12 +718,28 @@ impl Transport {
         io.read32(head)?;
         io.read32(head)?;
         if index >= ELEMENTS {
+            io.bringup_note(0x4c47_03c4, index);
             return Err(INVALID_STATE);
         }
         let memory = self.memory.as_mut().ok_or(NOT_SUPPORTED)?;
         let heap_offset = match memory.allocate(heap_bytes as u16) {
-            Allocation::Allocated { offset } => u16::try_from(offset).map_err(|_| INVALID_STATE)?,
-            _ => return Err(NOT_SUPPORTED),
+            Allocation::Allocated { offset } => {
+                match u16::try_from(offset) {
+                    Ok(offset) => offset,
+                    Err(_) => {
+                        io.bringup_note(0x4c47_03c5, offset as u32);
+                        return Err(INVALID_STATE);
+                    }
+                }
+            }
+            allocation => {
+                let code = match allocation {
+                    Allocation::Rejected(status) => status.0,
+                    _ => 0x51,
+                };
+                io.bringup_note(0x4c47_03c6, (heap_bytes as u32) | (code << 16));
+                return Err(NOT_SUPPORTED);
+            }
         };
         let staged =
             command_header_with_scratch(index, heap_offset, sequence, request, scratch_bytes)
@@ -719,6 +753,7 @@ impl Transport {
                     io.bus_flush()
                 });
         if let Err(error) = staged {
+            io.bringup_note(0x4c47_03c7, error.0);
             // The queue head still names the same slot. Firmware cannot
             // consume a request that has not been published.
             memory
@@ -729,6 +764,7 @@ impl Transport {
         self.last_sequence = sequence;
         if let Err(error) = io.write32(head, (index + 1) % ELEMENTS) {
             // The write may have reached the GPU despite the error.
+            io.bringup_note(0x4c47_03c8, error.0);
             self.failed = true;
             return Err(error);
         }
@@ -753,9 +789,16 @@ impl Transport {
             self.pending = None;
             self.failed |= waited.is_err() && !retired;
         }
-        let status = waited?;
+        let status = match waited {
+            Ok(status) => status,
+            Err(status) => {
+                io.bringup_note(0x4c47_03ca, status.0);
+                return Err(status);
+            }
+        };
         if status != NvStatus::OK {
             // The original cancels the sequence and keeps the PMU's memory.
+            io.bringup_note(0x4c47_03c9, status.0);
             self.failed = true;
             return Ok(status);
         }

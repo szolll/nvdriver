@@ -1830,6 +1830,10 @@ impl pmu_fbq::Io for PmuIo<'_, '_> {
         self.write_register(offset, value)
     }
 
+    fn bringup_note(&mut self, code: u32, value: u32) {
+        self.note(code, value)
+    }
+
     fn surface_read(&mut self, offset: u32, out: &mut [u8]) -> Result<(), NvStatus> {
         if offset % 4 != 0
             || out.len() % 4 != 0
