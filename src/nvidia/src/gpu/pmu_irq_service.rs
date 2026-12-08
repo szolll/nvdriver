@@ -119,9 +119,18 @@ pub fn service<S: Io>(
         || !matches!(gate.kernel_state, STATE_STARTED | STATE_INIT_DONE)
         || (gate.kernel_state == STATE_INIT_DONE) != transport.is_ready()
     {
+        io.bringup_note(
+            0x4c47_03d0,
+            u32::from(transport.has_failed())
+                | (gate.kernel_state << 4)
+                | (u32::from(transport.is_ready()) << 16),
+        );
         return Err(INVALID_STATE);
     }
     pass.pending = pending(io)?;
+    if pass.pending != 0 {
+        io.bringup_note(0x4c47_03d1, pass.pending);
+    }
     if pass.pending == 0 {
         return Ok(pass);
     }
@@ -138,19 +147,27 @@ pub fn service<S: Io>(
         } else {
             serviced = true;
             if transport.is_ready() {
-                transport.receive(io, reply)?;
+                if let Err(status) = transport.receive(io, reply) {
+                    io.bringup_note(0x4c47_03d4, status.0);
+                    return Err(status);
+                }
             } else {
                 pass.init = Some(transport.receive_init(io)?);
             }
         }
     }
     if pass.pending & BIT_HALT != 0 {
-        io.halted()?;
+        io.bringup_note(0x4c47_03d2, pass.pending);
+        if let Err(status) = io.halted() {
+            io.bringup_note(0x4c47_03d6, status.0);
+            return Err(status);
+        }
     }
     io.write32(IRQSCLR, pass.pending)?;
     if serviced {
         if !transport.is_ready() {
             // The original calls through the unbuilt message queue here.
+            io.bringup_note(0x4c47_03d3, pass.pending);
             return Err(INVALID_STATE);
         }
         if io.read32(MSGQ_HEAD)? != io.read32(MSGQ_TAIL)? {
