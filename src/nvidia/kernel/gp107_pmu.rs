@@ -589,14 +589,19 @@ impl BoardGroups {
         // register table. Match the class-04 descriptors before sampling.
         let read = |io: &mut PmuIo<'_, '_>, domain, id, base| {
             let scale = gp107_clock_fll::frequency_scale(fll, domain, Some(id))?;
-            let control = super::read_pri_status(io.aperture.guard, base).map_err(|_| IO_ERROR)?;
-            let request =
-                super::read_pri_status(io.aperture.guard, base + 0x58).map_err(|_| IO_ERROR)?;
+            let control = super::read_pri_status(io.aperture.guard, base)
+                .inspect_err(|_| io.note(0x4c47_01cc, base))
+                .map_err(|_| IO_ERROR)?;
+            let request = super::read_pri_status(io.aperture.guard, base + 0x58)
+                .inspect_err(|_| io.note(0x4c47_01cc, base + 0x58))
+                .map_err(|_| IO_ERROR)?;
+            io.note(0x4c47_01cd, control);
+            io.note(0x4c47_01ce, request);
             let coefficient = ((request >> 4) & 0x1ff) as u16;
-            if control & FLL_LOCK_ENABLED != FLL_LOCK_ENABLED
-                || coefficient == 0
-                || !matches!((request >> 2) & 3, 1 | 3)
-            {
+            if control & FLL_LOCK_ENABLED != FLL_LOCK_ENABLED {
+                return Err(INVALID_STATE);
+            }
+            if coefficient == 0 || !matches!((request >> 2) & 3, 1 | 3) {
                 return Err(INVALID_STATE);
             }
             scale
@@ -605,7 +610,9 @@ impl BoardGroups {
                 .ok_or(INVALID_STATE)
         };
         let gpc_khz = read(io, GPC2CLK, 3, FLL_BASES[0])?;
-        if gpc_khz != read(io, GPC2CLK, 4, FLL_BASES[1])? {
+        let gpc_peer = read(io, GPC2CLK, 4, FLL_BASES[1])?;
+        if gpc_khz != gpc_peer {
+            io.note(0x4c47_01cf, gpc_peer);
             return Err(INVALID_STATE);
         }
         Ok(FllClocks {
