@@ -723,15 +723,13 @@ impl Transport {
         }
         let memory = self.memory.as_mut().ok_or(NOT_SUPPORTED)?;
         let heap_offset = match memory.allocate(heap_bytes as u16) {
-            Allocation::Allocated { offset } => {
-                match u16::try_from(offset) {
-                    Ok(offset) => offset,
-                    Err(_) => {
-                        io.bringup_note(0x4c47_03c5, offset as u32);
-                        return Err(INVALID_STATE);
-                    }
+            Allocation::Allocated { offset } => match u16::try_from(offset) {
+                Ok(offset) => offset,
+                Err(_) => {
+                    io.bringup_note(0x4c47_03c5, offset);
+                    return Err(INVALID_STATE);
                 }
-            }
+            },
             allocation => {
                 let code = match allocation {
                     Allocation::Rejected(status) => status.0,

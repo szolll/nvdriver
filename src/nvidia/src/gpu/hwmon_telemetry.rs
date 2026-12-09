@@ -405,6 +405,30 @@ pub fn decode_current_pstate(buf: &[u8]) -> Option<u32> {
     (idx <= 15).then_some(idx)
 }
 
+/// Converts a NAFLL/FLL request `NDIV` field into the core-domain clock in kHz.
+///
+/// GV100/GV11B NAFLLs advance 7.5 MHz per NDIV step (NDIV 74 = 555 MHz idle,
+/// 172 = 1290 MHz P0). Pascal request words carry the VBIOS FLL-table
+/// coefficient of the 2CLK domain instead — 405 MHz reference / 16 divider =
+/// 25.3125 MHz per step, identical in the GP107 reference ROM
+/// (`gp107_fll_group_matches_stock`) and the P40 ROM — and the core domain
+/// runs at half of it: NDIV 43 = 544 MHz idle, 104 = 1316 MHz at the boost
+/// point. Field-measured on the P40 with NDIV 104: the FLL output counter
+/// ticks at 2632.5 MHz and FP32 GEMM runs 7.4 TFLOPS (about 1316 MHz),
+/// while the GV100 step would report 780 MHz (4.5 TFLOPS).
+///
+/// `arch` is the `PMC_BOOT_0` architecture field (`GpuFacts::arch()[0]`).
+/// Returns `None` when `ndiv` is outside the request field's plausible range.
+pub fn nafll_khz(arch: u32, ndiv: u32) -> Option<u32> {
+    if !(40..=300).contains(&ndiv) {
+        return None;
+    }
+    Some(match arch {
+        0x130 => ndiv * 405_000 / 32, // Pascal GP100..GP108
+        _ => ndiv * 7_500,
+    })
+}
+
 /// Zero-extra-RPC reply sniffer: extracts any hwmon telemetry from a successful GSP-RM
 /// `RM_CONTROL` reply already issued by an NVML/CUDA client.
 ///
@@ -572,6 +596,25 @@ mod tests {
     use super::*;
     extern crate std;
     use std::vec;
+
+    #[test]
+    fn nafll_khz_scales_by_architecture() {
+        // Pascal: FLL-table coefficient (405 MHz / 16 per 2CLK domain), core at half.
+        // P40 idle point.
+        assert_eq!(nafll_khz(0x130, 43), Some(544_218));
+        // P40 boost point.
+        assert_eq!(nafll_khz(0x130, 104), Some(1_316_250));
+        // GP107 reference ROM: GPC2CLK 2430 MHz at NDIV 96, core at half.
+        assert_eq!(nafll_khz(0x130, 96), Some(1_215_000));
+        // GV100 keeps the 7.5 MHz step (NDIV 74 = 555 MHz idle, 172 = 1290 MHz P0).
+        assert_eq!(nafll_khz(0x140, 74), Some(555_000));
+        assert_eq!(nafll_khz(0x140, 172), Some(1_290_000));
+        // NDIV outside the request field's plausible range is refused everywhere.
+        assert_eq!(nafll_khz(0x130, 39), None);
+        assert_eq!(nafll_khz(0x130, 301), None);
+        assert_eq!(nafll_khz(0x140, 40), Some(300_000));
+        assert_eq!(nafll_khz(0x140, 300), Some(2_250_000));
+    }
 
     #[test]
     fn thermal_info_status_and_event_limits_roundtrip() {
