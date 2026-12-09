@@ -163,6 +163,10 @@ pub(super) fn read_vin_fuses(
         revision: guard.read(0x2164c)?,
         gpc0: guard.read(0x21650)?,
         gpc1: guard.read(0x21654)?,
+        sensor5: guard.read(0x21658)?,
+        sensor6: guard.read(0x2165c)?,
+        sensor7: guard.read(0x21660)?,
+        sensor8: guard.read(0x21664)?,
         shared: guard.read(0x21668)?,
         sram: guard.read(0x2166c)?,
     })

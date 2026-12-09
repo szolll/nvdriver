@@ -15,6 +15,10 @@ pub struct Fuses {
     pub gpc1: u32,
     pub shared: u32,
     pub sram: u32,
+    pub sensor5: u32,
+    pub sensor6: u32,
+    pub sensor7: u32,
+    pub sensor8: u32,
 }
 
 impl Fuses {
@@ -23,6 +27,10 @@ impl Fuses {
             0 => self.shared,
             3 => 0,
             4 => self.gpc1,
+            5 => self.sensor5,
+            6 => self.sensor6,
+            7 => self.sensor7,
+            8 => self.sensor8,
             10 => self.sram,
             _ => return Err(NvStatus::NOT_SUPPORTED),
         };
@@ -105,11 +113,6 @@ pub fn serialize_group(rom: &[u8], fuses: &Fuses, out: &mut [u8]) -> Result<(), 
         if record[0] != 1 || record[1] != 0 {
             return Err(NvStatus::NOT_SUPPORTED);
         }
-        // GP102 (P40) VBIOS lists VIN sensor ids 5..8 with no fuse calibration
-        // mapping in this (GP107-derived) set; skip them rather than fail.
-        if !matches!(record[2], 0 | 3 | 4 | 10) {
-            continue;
-        }
         let bit = 1u32
             .checked_shl(u32::from(record[2]))
             .filter(|bit| vin_ids & bit == 0)
@@ -156,6 +159,10 @@ mod tests {
             gpc1: 0x0001_a835,
             shared: 0x0001_9823,
             sram: 0x0042_300a,
+            sensor5: 0,
+            sensor6: 0,
+            sensor7: 0,
+            sensor8: 0,
         };
         let mut output = [0u8; GROUP_BYTES];
         assert_eq!(serialize_group(&rom, &fuses, &mut output), Ok(()));
@@ -178,5 +185,36 @@ mod tests {
             serialize_group(&rom, &fuses, &mut output),
             Err(NvStatus::INVALID_ARGUMENT)
         );
+    }
+}
+
+#[cfg(test)]
+mod gp102_tests {
+    extern crate std;
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the Tesla P40 board ROM, its VIN fuses and an NVIDIA PMU capture"]
+    fn p40_vin_group_matches_stock() {
+        let rom = std::fs::read(std::env::var("GP107_BOARD_ROM").unwrap()).unwrap();
+        let captures =
+            std::path::PathBuf::from(std::env::var_os("GP107_STOCK_BOARD_GROUPS").unwrap());
+        let capture = std::fs::read(captures.join("group_0d_03_079500.bin")).unwrap();
+        let fuses = Fuses {
+            revision: 1,
+            gpc0: 0x01bd_a81b,
+            gpc1: 0x0041_d0f2,
+            shared: 0x0042_f82e,
+            sram: 0x0002_f100,
+            sensor5: 0x0001_705f,
+            sensor6: 0x0000_f0bb,
+            sensor7: 0x0040_f051,
+            sensor8: 0x0042_2819,
+        };
+        let mut output = [0u8; GROUP_BYTES];
+        assert_eq!(serialize_group(&rom, &fuses, &mut output), Ok(()));
+        for (offset, (actual, stock)) in output.into_iter().zip(capture).enumerate() {
+            assert_eq!(actual, stock, "VIN at {offset:#x}");
+        }
     }
 }
