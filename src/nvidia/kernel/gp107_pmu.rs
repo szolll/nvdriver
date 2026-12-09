@@ -38,6 +38,7 @@ const LTC_FLUSH: u32 = 0x7_0010;
 // Controller IDs 3 and 4 (GPC), 2 (XBAR), and 0 (SYS).
 const FLL_BASES: [u32; 4] = [0x1e0200, 0x1e0600, 0x136400, 0x136e00];
 const FLL_LOCK_ENABLED: u32 = 0x0001_0001;
+const FLL_LOCK_DEADLINE_NS: u64 = 50_000_000;
 const LIVE_ROLLBACK_RETRIES: u8 = 2;
 
 /// Snapshot the voltage command and the clock controllers before loading the
@@ -589,18 +590,31 @@ impl BoardGroups {
         // register table. Match the class-04 descriptors before sampling.
         let read = |io: &mut PmuIo<'_, '_>, domain, id, base| {
             let scale = gp107_clock_fll::frequency_scale(fll, domain, Some(id))?;
-            let control = super::read_pri_status(io.aperture.guard, base)
-                .inspect_err(|_| io.note(0x4c47_01cc, base))
-                .map_err(|_| IO_ERROR)?;
-            let request = super::read_pri_status(io.aperture.guard, base + 0x58)
-                .inspect_err(|_| io.note(0x4c47_01cc, base + 0x58))
-                .map_err(|_| IO_ERROR)?;
+            // The PMU raises the lock bits when it applies the initial clock
+            // after the VFE refresh. GP102 boards keep the control word at 0x1
+            // (enabled, lock clear) in this flow, so a controller that reports
+            // a programmed request is sampled after the lock deadline.
+            let start = io.clock.monotonic_ns();
+            let (control, request) = loop {
+                let control = super::read_pri_status(io.aperture.guard, base)
+                    .inspect_err(|_| io.note(0x4c47_01cc, base))
+                    .map_err(|_| IO_ERROR)?;
+                let request = super::read_pri_status(io.aperture.guard, base + 0x58)
+                    .inspect_err(|_| io.note(0x4c47_01cc, base + 0x58))
+                    .map_err(|_| IO_ERROR)?;
+                if control & FLL_LOCK_ENABLED == FLL_LOCK_ENABLED
+                    || io.clock.monotonic_ns().wrapping_sub(start) >= FLL_LOCK_DEADLINE_NS
+                {
+                    break (control, request);
+                }
+                unsafe { nv_rs_os_schedule_tick() };
+            };
             io.note(0x4c47_01cd, control);
             io.note(0x4c47_01ce, request);
-            let coefficient = ((request >> 4) & 0x1ff) as u16;
             if control & FLL_LOCK_ENABLED != FLL_LOCK_ENABLED {
-                return Err(INVALID_STATE);
+                io.note(0x4c47_01cf, control);
             }
+            let coefficient = ((request >> 4) & 0x1ff) as u16;
             if coefficient == 0 || !matches!((request >> 2) & 3, 1 | 3) {
                 return Err(INVALID_STATE);
             }
