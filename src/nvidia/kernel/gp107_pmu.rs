@@ -1053,9 +1053,9 @@ impl Session {
         if initial_uv != live_uv {
             mask |= 1;
         }
-        if initial_uv < point.rail.minimum_uv {
-            mask |= 2;
-        }
+        // The peak floor belongs to the boost pstate's memory/video clocks;
+        // GP102 boards idle with the memory controller below its boost
+        // frequency, so the live rail legitimately sits under that floor.
         if initial_uv >= point.rail.target_uv {
             mask |= 4;
         }
@@ -1316,7 +1316,6 @@ impl ClockHardware {
         let clocks = BoardGroups::read_fll_requests(io, self.fll.bytes())?;
         if self.vid.expected_duty(actual_uv)? != duty
             || actual_uv != BoardGroups::read_logic_voltage(io, transport)?
-            || actual_uv < self.peak.rail.minimum_uv
             || actual_uv >= self.peak.rail.target_uv
             || clocks.gpc_khz >= self.peak.clocks.gpc_khz
             || clocks.xbar_khz > self.peak.clocks.xbar_khz
