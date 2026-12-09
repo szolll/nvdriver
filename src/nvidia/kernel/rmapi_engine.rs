@@ -4391,7 +4391,13 @@ impl Engine for LiveEngine {
     fn gp107_cuda_boost(
         &mut self, gpu: u32, client: u32, handle: u32, flags: u32, duration: u32, destroy: bool,
     ) -> NvStatus {
-        if !self.present(gpu) || self.arch_mode != EngineArchMode::Pascal(ChipId::Gp107) || !self.has_gp107_graphics() {
+        if !self.present(gpu)
+            || !matches!(
+                self.arch_mode,
+                EngineArchMode::Pascal(ChipId::Gp107 | ChipId::Gp102)
+            )
+            || !self.has_gp107_graphics()
+        {
             return NvStatus::NOT_SUPPORTED;
         }
         NvStatus(unsafe {
