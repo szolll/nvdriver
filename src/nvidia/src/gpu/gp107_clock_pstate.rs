@@ -10,7 +10,6 @@ const PSTATE_BASE_BYTES: usize = 3;
 const CLOCK_BYTES: usize = 6;
 const PSTATE_BYTES: usize = PSTATE_BASE_BYTES + DOMAIN_SLOTS * CLOCK_BYTES;
 const BASE_CLOCK_POINTER: usize = 0x38;
-const BASE_CLOCK_HEADER_BYTES: usize = 0x12;
 const BASE_CLOCK_SLOTS: usize = 4;
 const BASE_CLOCK_SLOT_BYTES: usize = 10;
 const BASE_CLOCK_RECORD_BYTES: usize = 1 + BASE_CLOCK_SLOTS * BASE_CLOCK_SLOT_BYTES;
@@ -56,7 +55,12 @@ fn invalid() -> NvStatus {
 
 fn table<'a>(rom: &'a [u8], power: &[u8], pointer: usize) -> Result<&'a [u8], NvStatus> {
     let address = power.get(pointer..pointer + 4).ok_or_else(invalid)?;
-    let address = u32::from_le_bytes(address.try_into().map_err(|_| invalid())?) as usize;
+    let mut address = u32::from_le_bytes(address.try_into().map_err(|_| invalid())?) as usize;
+    // GP102 VBIOS stores data-section pointers (PROM >= 0x10800) with a 0x10800
+    // bias; image-section pointers stay below the 0xf200 image size and pass raw.
+    if address >= 0x10000 {
+        address += 0x10800;
+    }
     rom.get(address..)
         .filter(|_| address != 0)
         .ok_or_else(invalid)
@@ -114,12 +118,17 @@ impl<'a> ClockPstates<'a> {
         }
 
         let base = table(rom, power, BASE_CLOCK_POINTER)?;
-        let &[0x20, 0x12, 1, count, 4, 10, boost_index, ..] = base else {
+        // The header size word differs: GP107 stores 0x12, GP102 stores 0x10.
+        let &[0x20, header_size, 1, count, 4, 10, boost_index, ..] = base else {
             return Err(NvStatus::NOT_SUPPORTED);
         };
-        let last = BASE_CLOCK_HEADER_BYTES + usize::from(count) * BASE_CLOCK_RECORD_BYTES;
+        let header_bytes = usize::from(header_size);
+        if !(7..=0x20).contains(&header_bytes) {
+            return Err(invalid());
+        }
+        let last = header_bytes + usize::from(count) * BASE_CLOCK_RECORD_BYTES;
         let boost_record = base
-            .get(BASE_CLOCK_HEADER_BYTES..last)
+            .get(header_bytes..last)
             .ok_or_else(invalid)?
             .as_chunks::<BASE_CLOCK_RECORD_BYTES>()
             .0
