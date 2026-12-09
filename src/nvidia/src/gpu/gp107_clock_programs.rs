@@ -2,7 +2,7 @@
 
 use super::{
     gp107_clock_domains::ClockDomains, gp107_clock_points::VF_POINT_CAPACITY,
-    gp107_clock_vfe::ClockVfe, rom_bit,
+    gp107_clock_vfe::ClockVfe, gp107_voltage, rom_bit,
 };
 use nv_rs_abi::NvStatus;
 
@@ -13,6 +13,9 @@ const ROM_SLAVES_OFFSET: usize = 13;
 const ROM_VFE_INDEX_OFFSET: usize = 25;
 const SLAVE_COUNT: u8 = 4;
 const VF_ENTRY_COUNT: u8 = 1;
+
+const FLL_DATA_HEADER: usize = 6;
+const FLL_DATA_BYTES: usize = 34;
 
 const SLOT_COUNT: usize = 255;
 const HEADER_BYTES: usize = 0x30;
@@ -27,6 +30,9 @@ const FLL: u8 = 2;
 
 pub struct ClockPrograms<'a> {
     records: &'a [[u8; ROM_PROGRAM_BYTES]],
+    /// The clock token's FLL companion records; byte 7 is repeated by the
+    /// FLL program rows.
+    fll_data: &'a [u8],
 }
 
 #[derive(Clone, Copy)]
@@ -85,14 +91,23 @@ impl<'a> ClockPrograms<'a> {
             .as_chunks::<ROM_PROGRAM_BYTES>()
             .0;
         for record in records {
-            // GP102 (P40) VBIOS stores FLL parameters in record[5..13] where the
-            // GP107 reference ROM has zeros; serialize_group never reads those
-            // bytes, so the zero-check is validation-only and relaxed here.
+            // GP102 (P40) VBIOS stores FLL parameters in record[5..13] where
+            // the GP107 reference ROM has zeros; serialize_group copies them,
+            // so no zero-check applies to those bytes.
             if record[0] & 0x0f > SLAVE || clock_source(record[0]) > FLL {
                 return Err(NvStatus::NOT_SUPPORTED);
             }
         }
-        Ok(Self { records })
+        // The seventh clock pointer holds one companion record per FLL
+        // controller. GP107 boards without the table contribute no bytes.
+        let fll_data = gp107_voltage::token_v2(rom, bit.offset, rom_bit::BitTokenId::Clock)
+            .ok()
+            .and_then(|clock| {
+                gp107_voltage::table_v10(rom, clock, 0x18, FLL_DATA_HEADER, FLL_DATA_BYTES).ok()
+            })
+            .map(|(_, records, _)| records)
+            .unwrap_or(&[]);
+        Ok(Self { records, fll_data })
     }
 
     pub fn validate_vfe(&self, vfe: &ClockVfe<'_>) -> Result<(), NvStatus> {
@@ -224,6 +239,12 @@ impl<'a> ClockPrograms<'a> {
             }
             row[0x0d] = record[0] >> 7;
             row[0x0e] = record[ROM_VFE_INDEX_OFFSET];
+            // The FLL program's voltage parameters (GP102 record[5..13]; the
+            // GP107 reference ROM leaves them zero) are copied verbatim.
+            row[0x50..0x58].copy_from_slice(&record[5..13]);
+            if row[6] == FLL {
+                row[0x58] = self.fll_data.get(7).copied().unwrap_or(0);
+            }
             // The firmware consumes a byte-sized VFE index and two aligned
             // 16-bit V/F point indices. Byte 0x0f is alignment padding.
             write_u16(row, 0x10, u16::MAX);
@@ -292,6 +313,7 @@ mod tests {
         }
         let domains = ClockDomains::from_rom(&rom).unwrap();
         let mut records = [[0; ROM_PROGRAM_BYTES]; 3];
+        let fll_data: &[u8] = &[];
         records[0][4] = 1;
         records[1][ROM_VFE_INDEX_OFFSET] = u8::MAX;
 
@@ -304,12 +326,15 @@ mod tests {
             records[2][1..3].copy_from_slice(&second_count.to_le_bytes());
             records[2][4] = 1;
             let mut next = 0;
-            let actual =
-                ClockPrograms { records: &records }.visit_vf_programs(&domains, 1, |program| {
-                    assert_eq!(program.first, next);
-                    next = program.last + 1;
-                    Ok(())
-                });
+            let actual = ClockPrograms {
+                records: &records,
+                fll_data,
+            }
+            .visit_vf_programs(&domains, 1, |program| {
+                assert_eq!(program.first, next);
+                next = program.last + 1;
+                Ok(())
+            });
             assert_eq!(actual, expected);
             if actual.is_ok() {
                 assert_eq!(next, first_count + second_count);
